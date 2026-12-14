@@ -1,2 +1,2 @@
 -keep class org.tensorflow.lite.** { *; }
--keep class ai.onnxruntime.** { *; }
+-keep class org.opencv.** { *; }

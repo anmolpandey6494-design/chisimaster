@@ -8,9 +8,13 @@ import org.tensorflow.lite.support.common.FileUtil
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
+data class BoardScanResult(
+    val fen: String,
+    val avgConfidence: Float
+)
+
 class BoardVisionPipeline(context: Context) {
 
-    // 13 classes: Empty + 6 White pieces + 6 Black pieces
     private val labels = charArrayOf(
         '1', 'P', 'N', 'B', 'R', 'Q', 'K', 'p', 'n', 'b', 'r', 'q', 'k'
     )
@@ -27,94 +31,98 @@ class BoardVisionPipeline(context: Context) {
 
     fun isModelLoaded(): Boolean = interpreter != null
 
-    /**
-     * Rotates the raw camera sensor bitmap to upright portrait orientation,
-     * crops the centered 8x8 alignment square, classifies all 64 tiles,
-     * and returns a FEN string (or null if board is invalid).
-     */
+    fun rotateToUpright(rawFrame: Bitmap, rotationDegrees: Int): Bitmap {
+        if (rotationDegrees == 0) return rawFrame
+        val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
+        return Bitmap.createBitmap(rawFrame, 0, 0, rawFrame.width, rawFrame.height, matrix, true)
+    }
+
     @Synchronized
-    fun bitmapToFen(rawFrame: Bitmap, rotationDegrees: Int, sideToMove: PlayerSide): String? {
+    fun warpedBoardToFen(warpedBoard: Bitmap, sideToMove: PlayerSide): BoardScanResult? {
         val tflite = interpreter ?: return null
 
-        val frame = if (rotationDegrees != 0) {
-            val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
-            Bitmap.createBitmap(rawFrame, 0, 0, rawFrame.width, rawFrame.height, matrix, true)
-        } else {
-            rawFrame
-        }
+        val tileSize = warpedBoard.width / 8
+        if (tileSize <= 0) return null
 
-        return try {
-            val minDim = minOf(frame.width, frame.height)
-            val boardSize = (minDim * 0.80f).toInt()
-            val startX = (frame.width - boardSize) / 2
-            val startY = (frame.height - boardSize) / 2
-            val tileSize = boardSize / 8
-            if (tileSize <= 0) return null
+        val grid = Array(8) { CharArray(8) }
+        val pixels = IntArray(inputSize * inputSize)
+        val buffer = ByteBuffer.allocateDirect(4 * inputSize * inputSize * 3)
+            .order(ByteOrder.nativeOrder())
+        val output = Array(1) { FloatArray(labels.size) }
 
-            val grid = Array(8) { CharArray(8) }
-            val pixels = IntArray(inputSize * inputSize)
-            val buffer = ByteBuffer.allocateDirect(4 * inputSize * inputSize * 3)
-                .order(ByteOrder.nativeOrder())
-            val output = Array(1) { FloatArray(labels.size) }
+        var confSum = 0f
 
-            for (row in 0 until 8) {
-                for (col in 0 until 8) {
-                    val tile = Bitmap.createBitmap(
-                        frame,
-                        startX + col * tileSize,
-                        startY + row * tileSize,
-                        tileSize,
-                        tileSize
-                    )
-                    val scaled = Bitmap.createScaledBitmap(tile, inputSize, inputSize, true)
-                    tile.recycle()
+        for (row in 0 until 8) {
+            for (col in 0 until 8) {
+                val tile = Bitmap.createBitmap(
+                    warpedBoard,
+                    col * tileSize,
+                    row * tileSize,
+                    tileSize,
+                    tileSize
+                )
+                val scaled = Bitmap.createScaledBitmap(tile, inputSize, inputSize, true)
+                tile.recycle()
 
-                    buffer.rewind()
-                    scaled.getPixels(pixels, 0, inputSize, 0, 0, inputSize, inputSize)
-                    scaled.recycle()
+                buffer.rewind()
+                scaled.getPixels(pixels, 0, inputSize, 0, 0, inputSize, inputSize)
+                scaled.recycle()
 
-                    for (px in pixels) {
-                        buffer.putFloat(((px shr 16) and 0xFF) / 255f)
-                        buffer.putFloat(((px shr 8) and 0xFF) / 255f)
-                        buffer.putFloat((px and 0xFF) / 255f)
-                    }
-
-                    tflite.run(buffer, output)
-                    val bestIdx = output[0].indices.maxByOrNull { output[0][it] } ?: 0
-                    val pieceChar = labels[bestIdx]
-
-                    val fenRow = if (sideToMove == PlayerSide.WHITE) row else 7 - row
-                    val fenCol = if (sideToMove == PlayerSide.WHITE) col else 7 - col
-                    grid[fenRow][fenCol] = pieceChar
+                for (px in pixels) {
+                    buffer.putFloat(((px shr 16) and 0xFF) / 255f)
+                    buffer.putFloat(((px shr 8) and 0xFF) / 255f)
+                    buffer.putFloat((px and 0xFF) / 255f)
                 }
-            }
 
-            val fenRows = grid.joinToString("/") { rowChars ->
-                val sb = StringBuilder()
-                var emptyCount = 0
-                for (ch in rowChars) {
-                    if (ch == '1') {
-                        emptyCount++
-                    } else {
-                        if (emptyCount > 0) {
-                            sb.append(emptyCount)
-                            emptyCount = 0
-                        }
-                        sb.append(ch)
+                tflite.run(buffer, output)
+                var bestIdx = 0
+                var bestProb = output[0][0]
+                for (i in 1 until labels.size) {
+                    if (output[0][i] > bestProb) {
+                        bestProb = output[0][i]
+                        bestIdx = i
                     }
                 }
-                if (emptyCount > 0) sb.append(emptyCount)
-                sb.toString()
-            }
+                confSum += bestProb
 
-            // Require exactly one White King and one Black King for a valid board read
-            if (fenRows.count { it == 'K' } != 1 || fenRows.count { it == 'k' } != 1) {
-                return null
+                val pieceChar = labels[bestIdx]
+                val fenRow = if (sideToMove == PlayerSide.WHITE) row else 7 - row
+                val fenCol = if (sideToMove == PlayerSide.WHITE) col else 7 - col
+                grid[fenRow][fenCol] = pieceChar
             }
-
-            "$fenRows ${sideToMove.fenChar} - - 0 1"
-        } finally {
-            if (frame !== rawFrame) frame.recycle()
         }
+
+        val fenRows = grid.joinToString("/") { rowChars ->
+            val sb = StringBuilder()
+            var emptyCount = 0
+            for (ch in rowChars) {
+                if (ch == '1') {
+                    emptyCount++
+                } else {
+                    if (emptyCount > 0) {
+                        sb.append(emptyCount)
+                        emptyCount = 0
+                    }
+                    sb.append(ch)
+                }
+            }
+            if (emptyCount > 0) sb.append(emptyCount)
+            sb.toString()
+        }
+
+        val whiteKings = fenRows.count { it == 'K' }
+        val blackKings = fenRows.count { it == 'k' }
+        val totalPieces = fenRows.count { it.isLetter() }
+        if (whiteKings != 1 || blackKings != 1 || totalPieces > 32) {
+            return null
+        }
+
+        val avgConf = confSum / 64f
+        if (avgConf < 0.50f) return null
+
+        return BoardScanResult(
+            fen = "$fenRows ${sideToMove.fenChar} - - 0 1",
+            avgConfidence = avgConf
+        )
     }
 }

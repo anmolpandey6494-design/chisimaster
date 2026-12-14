@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.chesslens"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0"
+        versionCode = 3
+        versionName = "3.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -43,12 +43,10 @@ android {
         compose = true
     }
 
-    // Keep .tflite uncompressed so Android can memory-map it directly
     androidResources {
         noCompress += listOf("tflite", "onnx")
     }
 
-    // Extract libstockfish.so to nativeLibraryDir so ProcessBuilder can execute it
     packaging {
         jniLibs {
             useLegacyPackaging = true
@@ -73,12 +71,12 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
     implementation("androidx.camera:camera-view:$cameraxVersion")
 
-    // TensorFlow Lite (Live 2D chessboard piece recognition)
+    // OpenCV Android (Full-frame freehand chessboard detection, perspective warp & sharpening)
+    implementation("org.opencv:opencv:4.10.0")
+
+    // TensorFlow Lite (2D chessboard piece recognition)
     implementation("org.tensorflow:tensorflow-lite:2.16.1")
     implementation("org.tensorflow:tensorflow-lite-support:0.4.4")
-
-    // ONNX Runtime (Optional: Maia Chess Humanized neural net)
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")

@@ -30,15 +30,10 @@ class EngineManager(private val context: Context) {
     private var reader: BufferedReader? = null
     private val mutex = Mutex()
 
-    fun isEngineAvailable(): Boolean {
-        val binaryFile = File(context.applicationInfo.nativeLibraryDir, "libstockfish.so")
-        return binaryFile.exists()
-    }
-
     private fun startLocked() {
         val binaryFile = File(context.applicationInfo.nativeLibraryDir, "libstockfish.so")
         if (!binaryFile.exists()) {
-            throw IllegalStateException("Stockfish binary missing at ${binaryFile.absolutePath}")
+            throw IllegalStateException("Stockfish binary missing")
         }
         process = ProcessBuilder(binaryFile.absolutePath).redirectErrorStream(true).start()
         writer = BufferedWriter(OutputStreamWriter(process!!.outputStream))
@@ -75,7 +70,7 @@ class EngineManager(private val context: Context) {
                         sendCommand("setoption name Skill Level value 20")
                         sendCommand("setoption name MultiPV value 1")
                         sendCommand("position fen $fen")
-                        sendCommand("go movetime 1200")
+                        sendCommand("go movetime 1000")
                         readBestMove()
                     }
                 }
